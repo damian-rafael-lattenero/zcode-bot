@@ -20,12 +20,68 @@
 const POLLER = "com.zcode.telegram-cmds"
 const HEALER = "com.zcode.bot-healer"
 
+export type HomePath = string
+export type HooksPath = string
+export type StatePath = string
+export type HeartbeatPath = string
+export type ConfigPath = string
+export type UidText = string
+export type EpochSeconds = int
+export type BeatFlag = bool
+export type Count = int
+export type TokenText = string
+export type ChatValue = oneof<string, int>
+export type MessageText = string
+
+# The freshness window the wait loop applies to the transport heartbeat: a
+# beat younger than 10 s means the poller is cycling. Pure by construction.
+export def beat-fresh? [now: EpochSeconds, touched: EpochSeconds]: nothing -> BeatFlag {
+    ($now - $touched) <= 10
+}
+
+# The heartbeat file's verdict, read once: exists, then fresh?
+export def hb-beating? [hb: HeartbeatPath]: nothing -> BeatFlag {
+    if (($hb | path type) != "file") { return false }
+    let now: EpochSeconds = (date now | format date "%s" | into int)
+    let touched: EpochSeconds = (^stat -f %m $hb | str trim | into int)
+    beat-fresh? $now $touched
+}
+
+# The one-shot announcement, with the transport verdict appended when the
+# heartbeat beat. Pure: the caller owns the send.
+export def revive-message [beating: BeatFlag]: nothing -> MessageText {
+    let suffix: MessageText = if $beating { " — transport beating ✓" } else { "" }
+    $"🟥 bot-revive from the Mac: full stack restarted($suffix). The 📥 bundles land whatever this chat never saw on the next cycles."
+}
+
+# One-shot send from the poller's own config. Never raises and never breaks
+# the revive: a missing file, empty fields or a dead network answer false.
+export def announce [cfg: ConfigPath, beating: BeatFlag]: nothing -> BeatFlag {
+    if (($cfg | path type) != "file") { return false }
+    try {
+        let settings = (open $cfg)
+        let token: TokenText = ($settings.token? | default "")
+        let chat: ChatValue = ($settings.chat_id? | default "")
+        let usable: BeatFlag = (not ($token | is-empty)) and (not ($chat | is-empty))
+        if $usable {
+            let text: MessageText = (revive-message $beating)
+            let body: MessageText = ({chat_id: $chat, text: $text} | to json)
+            do -i {
+                http post -m 10sec -t application/json $"https://api.telegram.org/bot($token)/sendMessage" $body -r | ignore
+                true
+            }
+        } else {
+            false
+        }
+    } catch {|_e| false }
+}
+
 def main []: nothing -> nothing {
-    let home = $nu.home-dir
-    let hooks = ($home | path join ".zcode/hooks")
-    let state = ($hooks | path join "state")
-    let hb = ($state | path join "hb-transport")
-    let uid = (^id -u | str trim)
+    let home: HomePath = $nu.home-dir
+    let hooks: HooksPath = ($home | path join ".zcode/hooks")
+    let state: StatePath = ($hooks | path join "state")
+    let hb: HeartbeatPath = ($state | path join "hb-transport")
+    let uid: UidText = (^id -u | str trim)
 
     print "▶ bot-revive: reviving the full stack"
 
@@ -55,16 +111,12 @@ def main []: nothing -> nothing {
     }
 
     print "▶ waiting for the transport beat \(up to 90s\)"
-    mut beating = false
-    mut waited = 0
+    mut beating: BeatFlag = false
+    mut waited: Count = 0
     while ($waited < 90) {
-        if (($hb | path type) == "file") {
-            let now = (date now | format date "%s" | into int)
-            let touched = (^stat -f %m $hb | str trim | into int)
-            if ($now - $touched) <= 10 {
-                $beating = true
-                break
-            }
+        if (hb-beating? $hb) {
+            $beating = true
+            break
         }
         sleep 1sec
         $waited += 1
@@ -76,27 +128,14 @@ def main []: nothing -> nothing {
 
     # One-shot send, independent of the bot's transport: token+chat from
     # the config the poller itself reads.
-    let cfg_path = ($home | path join ".zcode/telegram-remote.json")
-    if (($cfg_path | path type) == "file") {
-        let sent = (try {
-            let cfg = (open $cfg_path)
-            let token = ($cfg.token? | default "")
-            let chat = ($cfg.chat_id? | default "")
-            if ($token | is-empty) or ($chat | is-empty) { false } else {
-                let suffix = if $beating { " — transport beating ✓" } else { "" }
-                let text = $"🟥 bot-revive from the Mac: full stack restarted($suffix). The 📥 bundles land whatever this chat never saw on the next cycles."
-                let body = ({chat_id: $chat, text: $text} | to json)
-                do -i {
-                    http post -m 10sec -t application/json $"https://api.telegram.org/bot($token)/sendMessage" $body -r | ignore
-                    true
-                }
-            }
-        } catch {|_e| false })
-        if $sent {
-            print "  announced on Telegram"
-        } else {
-            print "  (the one-shot send failed — but the stack is revived)"
-        }
+    let cfg_path: ConfigPath = ($home | path join ".zcode/telegram-remote.json")
+    let cfg_present: BeatFlag = (($cfg_path | path type) == "file")
+    let announced: BeatFlag = (if $cfg_present { announce $cfg_path $beating } else { false })
+    if $announced {
+        print "  announced on Telegram"
+    }
+    if $cfg_present and (not $announced) {
+        print "  (the one-shot send failed — but the stack is revived)"
     }
 
     print "✓ bot-revive done — /ping from Telegram to verify, /handshake for the full picture"
