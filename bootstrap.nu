@@ -11,12 +11,26 @@
 # Migrated from bootstrap.sh on 2026-11-02. uv is a prerequisite now (no
 # `curl | sh`: the old one-liner was the last embedded bash in this repo).
 
+export type HomePath = string
+export type VenvPath = string
+export type PyPath = string
+export type RepoPath = string
+export type RuntimeLayout = record<venv: VenvPath, py: PyPath>
+
+# The runtime's two paths, derived from home alone — the file's only pure
+# decision, so the unit test pins it here.
+export def runtime-layout [home: HomePath]: nothing -> RuntimeLayout {
+    let venv: VenvPath = ($home | path join ".zcode/hooks/venv")
+    {venv: $venv, py: ($venv | path join "bin/python3")}
+}
+
 def main []: nothing -> nothing {
-    let repo = $env.FILE_PWD
+    let repo: RepoPath = $env.FILE_PWD
     cd $repo
-    let home = $nu.home-dir
-    let venv = ($home | path join ".zcode/hooks/venv")
-    let py = ($venv | path join "bin/python3")
+    let home: HomePath = $nu.home-dir
+    let layout: RuntimeLayout = (runtime-layout $home)
+    let venv: VenvPath = $layout.venv
+    let py: PyPath = $layout.py
 
     if (which uv | is-empty) {
         print -e "✗ uv is not installed — install it with: brew install uv"

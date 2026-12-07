@@ -13,11 +13,97 @@
 
 const LABEL = "com.zcode.telegram-cmds"
 
-def pid-of [label: string]: nothing -> string {
-    let rows = (^launchctl list | lines | where {|l| $l | str contains $label })
+export type LabelText = string
+export type ListingText = string
+export type LineText = string
+export type Lines = list<LineText>
+export type PidText = string
+export type TemplateText = string
+export type RepoText = string
+export type HomeText = string
+export type RenderedText = string
+export type StampTime = datetime
+export type StampText = string
+export type HooksText = string
+export type PyText = string
+export type UidText = string
+export type PlistText = string
+export type BackupPath = string
+
+# `launchctl list` shows PID\tSTATUS\tLABEL per line; "-" stands for no PID.
+# Pure: the listing text crosses once, the answer is the PID (or "").
+export def parse-pid [listing: ListingText, label: LabelText]: nothing -> PidText {
+    let rows: Lines = ($listing | lines | where {|l| $l | str contains $label })
     if ($rows | is-empty) { return "" }
-    let cols = ($rows | first | str trim | split row "\t")
+    let cols: Lines = ($rows | first | str trim | split row "\t")
     ($cols | first | str trim)
+}
+
+def pid-of [label: LabelText]: nothing -> PidText {
+    parse-pid (^launchctl list) $label
+}
+
+# The plist template's two placeholders, replaced in the one order the
+# installed agent already depends on.
+export def render-plist [template: TemplateText, repo: RepoText, home: HomeText]: nothing -> RenderedText {
+    $template
+    | str replace --all "REPO" $repo
+    | str replace --all "HOME" $home
+}
+
+# The backup directory's name: the deploy's own stamp, injected so the unit
+# test pins the format without a clock.
+export def backup-stamp [now: StampTime]: nothing -> StampText {
+    $now | format date "%Y%m%d-%H%M%S"
+}
+
+# The rollback door: restore the newest backup over the live package and
+# restart the poller. Extracted so the flag branch stays one flat if.
+def rollback-deploy [hooks: HooksText, py: PyText, uid: UidText]: nothing -> nothing {
+    let backups = (ls ($hooks | path join "backups") | where type == dir | sort-by modified -r)
+    if ($backups | is-empty) {
+        print -e "✗ no backups found"
+        exit 1
+    }
+    let bk: BackupPath = (($backups | first).name)
+    print $"▶ restoring ($bk)"
+    for name in ["zcode-telegram.py" "zcode_proto.py" "nodock.sb"] {
+        let src: BackupPath = ($bk | path join $name)
+        if (($src | path type) == "file") {
+            ^cp -f $src $hooks
+        }
+    }
+    let old_pkg: BackupPath = ($bk | path join "zcode_bot")
+    if (($old_pkg | path type) == "dir") {
+        rm -rf ($hooks | path join "zcode_bot")
+        ^cp -R $old_pkg ($hooks | path join "zcode_bot")
+    }
+    ^$py -m py_compile ($hooks | path join "zcode-telegram.py") ($hooks | path join "zcode_proto.py")
+    ^$py -m compileall -q ($hooks | path join "zcode_bot")
+    ^launchctl kickstart -k $"gui/($uid)/($LABEL)"
+    print "✓ rollback applied and poller restarted"
+}
+
+# Refresh an already-loaded healer (bootout is fine if it never loaded); a
+# headless bot-runtime turn leaves the load to the next login.
+def bootstrap-healer [uid: UidText, plist: PlistText]: nothing -> nothing {
+    if not ($env.ZCODE_BOT_RUNTIME? | is-empty) { return }
+    do { ^launchctl bootout $"gui/($uid)/com.zcode.bot-healer" } | complete | ignore
+    let boot = (do { ^launchctl bootstrap $"gui/($uid)" $plist } | complete)
+    if $boot.exit_code != 0 {
+        print "  (bot-healer will load at next login — bootstrap unavailable)"
+    }
+}
+
+# Render the healer plist into LaunchAgents and (re)load it.
+def install-healer [repo: RepoText, home: HomeText, uid: UidText]: nothing -> nothing {
+    let plist_src: PlistText = ($repo | path join "scripts/com.zcode.bot-healer.plist")
+    let plist_dst: PlistText = ($home | path join "Library/LaunchAgents/com.zcode.bot-healer.plist")
+    let template: TemplateText = (open --raw $plist_src)
+    let rendered: RenderedText = (render-plist $template $repo $home)
+    $rendered | save -f $plist_dst
+    bootstrap-healer $uid $plist_dst
+    print $"  installed: ($plist_dst)"
 }
 
 def main [--rollback]: nothing -> nothing {
@@ -31,28 +117,7 @@ def main [--rollback]: nothing -> nothing {
     let py = if ((do { ^test -x $venv_py } | complete).exit_code == 0) { $venv_py } else { "python3" }
 
     if $rollback {
-        let backups = (ls ($hooks | path join "backups") | where type == dir | sort-by modified -r)
-        if ($backups | is-empty) {
-            print -e "✗ no backups found"
-            exit 1
-        }
-        let bk = (($backups | first).name)
-        print $"▶ restoring ($bk)"
-        for name in ["zcode-telegram.py" "zcode_proto.py" "nodock.sb"] {
-            let src = ($bk | path join $name)
-            if (($src | path type) == "file") {
-                ^cp -f $src $hooks
-            }
-        }
-        let old_pkg = ($bk | path join "zcode_bot")
-        if (($old_pkg | path type) == "dir") {
-            rm -rf ($hooks | path join "zcode_bot")
-            ^cp -R $old_pkg ($hooks | path join "zcode_bot")
-        }
-        ^$py -m py_compile ($hooks | path join "zcode-telegram.py") ($hooks | path join "zcode_proto.py")
-        ^$py -m compileall -q ($hooks | path join "zcode_bot")
-        ^launchctl kickstart -k $"gui/($uid)/($LABEL)"
-        print "✓ rollback applied and poller restarted"
+        rollback-deploy $hooks $py $uid
         return
     }
 
@@ -90,7 +155,7 @@ def main [--rollback]: nothing -> nothing {
     print "✓ compiled + imports + anti-dup + ritual OK"
 
     print "▶ backup of the version in production"
-    let bk = ($hooks | path join "backups" (date now | format date "%Y%m%d-%H%M%S"))
+    let bk = ($hooks | path join "backups" (backup-stamp (date now)))
     mkdir $bk
     for name in ["zcode-telegram.py" "zcode_proto.py" "nodock.sb"] {
         let src = ($hooks | path join $name)
@@ -118,21 +183,7 @@ def main [--rollback]: nothing -> nothing {
     print "  (optional, once: alias bot-revive='~/.zcode/hooks/bin/bot-revive')"
 
     print "▶ bot-healer agent \(F79c: the healer of the healer — dumb, 60s, no network\)"
-    let plist_src = ($repo | path join "scripts/com.zcode.bot-healer.plist")
-    let plist_dst = ($home | path join "Library/LaunchAgents/com.zcode.bot-healer.plist")
-    let rendered = (open --raw $plist_src
-        | str replace --all "REPO" $repo
-        | str replace --all "HOME" $home)
-    $rendered | save -f $plist_dst
-    if ($env.ZCODE_BOT_RUNTIME? | is-empty) {
-        # Refresh an already-loaded agent (bootout is fine if it never loaded).
-        do { ^launchctl bootout $"gui/($uid)/com.zcode.bot-healer" } | complete | ignore
-        let boot = (do { ^launchctl bootstrap $"gui/($uid)" $plist_dst } | complete)
-        if $boot.exit_code != 0 {
-            print "  (bot-healer will load at next login — bootstrap unavailable)"
-        }
-    }
-    print $"  installed: ($plist_dst)"
+    install-healer $repo $home $uid
 
     print "▶ reload through the door \(instant since F16: in-flight turns"
     print "  are separate processes and do NOT depend on the poller\)"
