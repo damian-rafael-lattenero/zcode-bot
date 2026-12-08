@@ -6,6 +6,7 @@ parts of the patch, the shared coloring of the live box and WORK IN
 PROGRESS as the default. Damian's ideas throughout F38. handlers_info
 re-exports _cmd_diff (dispatch and tests import it from there).
 """
+import logging
 import os
 
 from zcode_bot.core import active_bot_session
@@ -13,6 +14,8 @@ from zcode_bot.utils.logging import log_exc
 from zcode_bot.messages import colorize_diff
 from zcode_bot.utils.formatting import (esc, preview, equal_parts,
                                           lines_stamp)
+
+logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------------- F38: /diff
@@ -27,7 +30,11 @@ _GIT_TIMEOUT_S = 15
 
 def _git(ws, *args, ok_rc=(0,)):
     import subprocess
-    r = subprocess.run(["git", "-C", ws] + list(args),
+    # Machine parsing, never a terminal: a user's color.ui=always would put
+    # escape codes inside the hunk headers and _git_diff_colored would see
+    # no "@@" at all (found on macOS, 08/12 — CI's git defaults hid it).
+    logger.debug("git %s %s", ws, " ".join(args))
+    r = subprocess.run(["git", "-c", "color.ui=never", "-C", ws] + list(args),
                        capture_output=True, text=True, timeout=_GIT_TIMEOUT_S)
     if r.returncode not in ok_rc:
         raise RuntimeError((r.stderr or r.stdout).strip()[:160] or "git failed")

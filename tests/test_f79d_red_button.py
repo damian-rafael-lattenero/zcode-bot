@@ -7,11 +7,14 @@ heartbeat ages + the F79c contract verdict — the question «is the
 channel alive?» stops requiring forensics), bot-revive exists on the
 Mac for the day Telegram itself is the corpse, and the dumb launchd
 healer steps aside while a REAL nuclear cycle owns the poller."""
+import logging
 import os
 import time
 import unittest
 
 import support  # src on sys.path (deterministic)
+
+logger = logging.getLogger(__name__)
 
 from zcode_bot import config
 from zcode_bot import healer
@@ -127,7 +130,7 @@ class TestTheMacSideButton(unittest.TestCase):
 
     def test_bot_revive_script_exists_and_is_executable(self):
         repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-        p = os.path.join(repo, "scripts", "bot-revive.sh")
+        p = os.path.join(repo, "scripts", "bot-revive.nu")
         self.assertTrue(os.path.exists(p))
         self.assertTrue(os.access(p, os.X_OK))
 
@@ -144,7 +147,8 @@ class TestTheMacSideButton(unittest.TestCase):
 
     def test_deploy_installs_both(self):
         repo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-        src = open(os.path.join(repo, "deploy.sh")).read()
+        logger.debug("deploy.nu must install bot-revive and the healer plist")
+        src = open(os.path.join(repo, "deploy.nu")).read()
         self.assertIn("bot-revive", src)
         self.assertIn("com.zcode.bot-healer.plist", src)
 
