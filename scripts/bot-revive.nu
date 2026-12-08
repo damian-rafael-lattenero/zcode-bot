@@ -20,6 +20,11 @@
 const POLLER = "com.zcode.telegram-cmds"
 const HEALER = "com.zcode.bot-healer"
 
+# The waiting law's primitives: the heartbeat wait is a FILE event
+# (watch + job recv deadline) and every attempt logs its start.
+use /Users/lattenero/Scripts/lib/deploy.nu [wait-fresh]
+use /Users/lattenero/Scripts/lib/log.nu [log-step]
+
 export type HomePath = string
 export type HooksPath = string
 export type StatePath = string
@@ -28,7 +33,6 @@ export type ConfigPath = string
 export type UidText = string
 export type EpochSeconds = int
 export type BeatFlag = bool
-export type Count = int
 export type TokenText = string
 export type ChatValue = oneof<string, int>
 export type MessageText = string
@@ -111,16 +115,15 @@ def main []: nothing -> nothing {
     }
 
     print "▶ waiting for the transport beat \(up to 90s\)"
-    mut beating: BeatFlag = false
-    mut waited: Count = 0
-    while ($waited < 90) {
-        if (hb-beating? $hb) {
-            $beating = true
-            break
-        }
-        sleep 1sec
-        $waited += 1
-    }
+    # The beat is a FILE event, not a tick to probe: deploy.nu's wait-fresh
+    # watches the state dir and `job recv --timeout` is the deadline (with a
+    # re-check past it). Two 45 s attempts keep every wait under the logging
+    # law's minute, and each attempt logs its own start.
+    let since: EpochSeconds = ((date now | format date "%s" | into int) - 10)
+    log-step "wait for a fresh transport heartbeat, attempt 1, budget 45sec"
+    let beat1: BeatFlag = (wait-fresh $hb $since 45sec)
+    log-step "wait for a fresh transport heartbeat, attempt 2, budget 45sec"
+    let beating: BeatFlag = (if $beat1 { true } else { wait-fresh $hb $since 45sec })
     if not $beating {
         print "⚠️ no fresh hb-transport after 90s — the poller started but is not cycling."
         print $"  Check: tail -50 ($hooks)/logs/errors.log"

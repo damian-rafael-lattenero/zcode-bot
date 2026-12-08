@@ -13,6 +13,11 @@
 
 const LABEL = "com.zcode.telegram-cmds"
 
+# The wait law's primitives: a PID change is a PULL signal, so each probe's
+# answer is the event (lib/retry.nu) and every attempt logs its start.
+use /Users/lattenero/Scripts/lib/retry.nu [retry-probe]
+use /Users/lattenero/Scripts/lib/log.nu [log-step]
+
 export type LabelText = string
 export type ListingText = string
 export type LineText = string
@@ -198,16 +203,20 @@ def main [--rollback]: nothing -> nothing {
     }
     let old = (pid-of $LABEL)
     ^touch ($hooks | path join "state/reload-now")
-    mut i = 0
-    while ($i < 6) {
-        sleep 5sec
-        let new = (pid-of $LABEL)
-        if (not ($new | is-empty)) and ($new != "-") and ($new != $old) {
-            print $"✓ new poller: PID ($new) \(was ($old)\)"
-            print "DONE. If something failed: ./deploy.nu --rollback"
-            return
-        }
-        $i += 1
+    # The reload's proof is a NEW PID, and launchctl's answer to each probe is
+    # the only event there is: lib/retry.nu probes with a mailbox deadline
+    # between attempts (no duration guessed, no sleep statement) and its 30 s
+    # budget is the old deadline.
+    log-step "wait for a new poller PID, budget 30s"
+    let reloaded = (retry-probe 30 {||
+        let probe: PidText = (pid-of $LABEL)
+        (not ($probe | is-empty)) and ($probe != "-") and ($probe != $old)
+    })
+    if $reloaded {
+        let fresh: PidText = (pid-of $LABEL)
+        print $"✓ new poller: PID ($fresh) \(was ($old)\)"
+        print "DONE. If something failed: ./deploy.nu --rollback"
+        return
     }
     print -e "✗ the poller did not reload within 30 s — check ~/.zcode/hooks/logs/errors.log"
     exit 1
